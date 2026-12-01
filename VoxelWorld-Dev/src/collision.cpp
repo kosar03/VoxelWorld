@@ -622,7 +622,7 @@ struct SweepSearch {
 }  // namespace
 
 Hit triangleRay(const Triangle& triangle, Vec from, Vec to) {
-    VOXEL_ITT_TASK("Collision::triangleRay");
+    // VOXEL_ITT_TASK("Voxel::triangleRay");
     Hit hit;
     const Vec delta = to - from;
     const double distance = length(delta);
@@ -648,7 +648,7 @@ Hit triangleRay(const Triangle& triangle, Vec from, Vec to) {
 }
 
 Hit meshRay(const Chunks& chunks, Vec from, Vec to, Triangle* support, Key* owner) {
-    VOXEL_ITT_TASK("Collision::meshRay");
+    // VOXEL_ITT_TASK("Voxel::meshRay");
     Hit hit;
     forChunks(chunks, from, to, {}, [&](const Chunk& chunk) {
         for (const auto& triangle : chunk.mesh) {
@@ -664,7 +664,7 @@ Hit meshRay(const Chunks& chunks, Vec from, Vec to, Triangle* support, Key* owne
 }
 
 Hit fieldRay(const Chunks& chunks, Vec from, Vec to) {
-    VOXEL_ITT_TASK("Collision::fieldRay");
+    // VOXEL_ITT_TASK("Voxel::fieldRay");
     Hit hit;
     const Vec delta = to - from;
     forChunks(chunks, from, to, {}, [&](const Chunk& chunk) {
@@ -674,7 +674,7 @@ Hit fieldRay(const Chunks& chunks, Vec from, Vec to) {
 }
 
 Hit fieldSweep(const Chunks& chunks, const Shape& shape, Vec from, Vec to) {
-    VOXEL_ITT_TASK("Collision::fieldSweep");
+    // VOXEL_ITT_TASK("Voxel::fieldSweep");
     SweepSearch search(shape, from, to);
     // A ray through any point fixed on the shape supplies a verified upper bound.
     // The interval search below still rules out earlier contacts elsewhere on the shape.

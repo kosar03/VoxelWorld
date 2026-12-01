@@ -600,7 +600,7 @@ struct SweepSearch {
 }  // namespace
 
 Hit fieldRay(const Chunks& chunks, Vec from, Vec to) {
-    VOXEL_ITT_TASK("Collision::fieldRay");
+    //VOXEL_ITT_TASK("Voxel::fieldRay");
     Hit hit;
     const Vec delta = to - from;
     forChunks(chunks, from, to, {}, [&](const Chunk& chunk) {
@@ -610,7 +610,7 @@ Hit fieldRay(const Chunks& chunks, Vec from, Vec to) {
 }
 
 Hit fieldSweep(const Chunks& chunks, const Shape& shape, Vec from, Vec to) {
-    VOXEL_ITT_TASK("Collision::fieldSweep");
+    //VOXEL_ITT_TASK("Voxel::fieldSweep");
     SweepSearch search(shape, from, to);
     // A ray through any point fixed on the shape supplies a verified upper bound.
     // The interval search below still rules out earlier contacts elsewhere on the shape.
