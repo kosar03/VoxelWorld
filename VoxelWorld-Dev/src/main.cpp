@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,7 @@ struct Options {
     std::uint32_t lod0Cells{defaultLod0Cells};
     TerrainPreset terrain{TerrainPreset::Classic};
     bool morton{}, global{}, obj{}, selfTest{}, selfTestGlobal{}, help{}, capsuleStress{};
+    std::optional<int> hitRate;
     fs::path output{"results"};
 };
 
@@ -42,6 +44,7 @@ void help() {
     std::cout << "voxel_world [--scheme all|mesh|grid|dag|vdb] [--seed N] [--frames N]\n"
               << "  [--invokers N] [--queries N] [--bodies N] [--warmup N] [--stream-every N]\n"
               << "  [--morton] [--global] [--obj] [--out DIRECTORY] [--capsule-stress]\n"
+              << "  [--hit-rate 0..100] (target percentage of surface-crossing queries)\n"
               << "  [--self-test] [--self-test-global] (full-planet integration tests)\n"
               << "  [--voxel-density 0.125|0.25|0.5|1|2] (LOD0 spacing in meters; default 1m)\n"
               << "  [--lod0-range N] (global clipmap cells per edge; power of two >=32; default 128)\n"
@@ -100,10 +103,12 @@ Options options(int argc, char** argv) {
         else if (arg == "--self-test") opts.selfTest = true;
         else if (arg == "--self-test-global") opts.selfTestGlobal = true;
         else if (arg == "--capsule-stress") opts.capsuleStress = true;
+        else if (arg == "--hit-rate") opts.hitRate = bounded(0, 100);
         else if (arg == "--help" || arg == "-h") opts.help = true;
         else throw std::invalid_argument("Unknown argument: " + arg);
     }
     if (std::int64_t(opts.frames) * opts.queries > 1'000'000) throw std::invalid_argument("frames * queries must be at most 1000000");
+    if (opts.hitRate && opts.capsuleStress) throw std::invalid_argument("--hit-rate cannot be combined with --capsule-stress");
     return opts;
 }
 
@@ -112,7 +117,7 @@ struct Query { int kind; Vec from, to; Shape shape; int scenario{-1}; };
 constexpr const char* capsuleCases[] = {"tilted", "grazing", "cross_chunk", "clear_miss", "initial_overlap"};
 
 std::vector<Query> queries(const Planet& planet, const std::vector<Vec>& invokers, int count, int frame,
-                           std::uint64_t seed, bool capsuleStress) {
+                           std::uint64_t seed, bool capsuleStress, std::optional<int> hitRate, double voxelDensity) {
     std::mt19937_64 rng(seed ^ (0xb65944d0259327d3ULL * std::uint64_t(frame + 1)));
     auto random = [&] { return (rng() >> 11) * 0x1p-53; };
     std::vector<Query> list;
@@ -120,6 +125,19 @@ std::vector<Query> queries(const Planet& planet, const std::vector<Vec>& invoker
     for (int i = 0; i < count; ++i) {
         const Vec up = unit(invokers[std::size_t(i) % invokers.size()]);
         const auto axes = frameAt(up);
+        if (hitRate) {
+            const double span = gridChunkSize(voxelDensityShift(voxelDensity)) * 0.5;
+            const Vec direction = unit(up * planetRadius + axes[0] * (span * (random() - 0.5))
+                                                        + axes[1] * (span * (random() - 0.5)));
+            const Vec surface = planet.surface(direction);
+            const double height = 2.0 + 4.0 * voxelDensity;
+            const std::uint64_t ordinal = std::uint64_t(frame) * std::uint64_t(count) + std::uint64_t(i);
+            const bool crossing = (ordinal * 73 + seed % 100) % 100 < std::uint64_t(*hitRate);
+            const Vec from = surface + direction * height;
+            const Vec to = surface + direction * (crossing ? -height : 3 * height);
+            for (int kind = 0; kind < 4; ++kind) list.push_back({kind, from, to, sampleShape(kind, direction)});
+            continue;
+        }
         const Vec direction = unit(up * planetRadius + axes[0] * (1100 * (random() - 0.5))
                                                     + axes[1] * (1100 * (random() - 0.5)));
         const Vec surface = planet.surface(direction);
@@ -290,7 +308,8 @@ QueryResults run(const Options& opts, Method method, std::ostream& frames, std::
     logBuild(frames, method, -1, initial, lodCounts, memory, 0, 0, true);
     spawn(world, planet, opts.bodies, invokers);
     for (int i = 0; i < opts.warmup; ++i) {
-        for (const Query& q : queries(planet, invokers, opts.queries, i, opts.seed, opts.capsuleStress)) {
+        for (const Query& q : queries(planet, invokers, opts.queries, i, opts.seed, opts.capsuleStress,
+                                      opts.hitRate, opts.voxelDensity)) {
             if (q.kind == 0) world.physics.ray(q.from, q.to);
             else world.physics.sweep(q.shape, q.from, q.to);
         }
@@ -304,6 +323,7 @@ QueryResults run(const Options& opts, Method method, std::ostream& frames, std::
     std::size_t peakResident = memory.total(), peakOverlap = memory.total();
     std::size_t peakStaged = initial.stagingBytes, peakFields = memory.fields, peakMeshes = memory.meshes;
     std::size_t visited = 0, changedOwners = 0;
+    auto loadedInvokers = invokers;
     for (int frame = 0; frame < opts.frames; ++frame) {
         WorldStats stats;
         const auto moving = invokerPositions(planet, opts.invokers, frame);
@@ -311,6 +331,7 @@ QueryResults run(const Options& opts, Method method, std::ostream& frames, std::
         if (scheduled) {
             camera = replayCamera(moving.front(), frame);
             stats = world.update(moving, opts.global, camera);
+            if (opts.hitRate) loadedInvokers = moving;
             if (stats.build.built || stats.build.removed) {
                 changedUpdates.push_back(stats.updateMs);
                 changedSelect.push_back(stats.selectMs);
@@ -330,7 +351,8 @@ QueryResults run(const Options& opts, Method method, std::ostream& frames, std::
             peakFields = std::max(peakFields, memory.fields);
             peakMeshes = std::max(peakMeshes, memory.meshes);
         }
-        const auto workload = queries(planet, moving, opts.queries, frame, opts.seed, opts.capsuleStress);
+        const auto workload = queries(planet, opts.hitRate ? loadedInvokers : moving, opts.queries, frame,
+                                      opts.seed, opts.capsuleStress, opts.hitRate, opts.voxelDensity);
         for (const auto& q : workload) {
             const auto timer = Clock::now();
             const Hit result = q.kind == 0 ? world.physics.ray(q.from, q.to) : world.physics.sweep(q.shape, q.from, q.to);
@@ -835,7 +857,32 @@ void verifyInvokerNavigation() {
     std::cout << "Invoker navigation: bounded area patrol, great circles, surface return and speed controls passed.\n";
 }
 
+void verifyQueryMix() {
+    const Planet planet(42);
+    const auto invokers = invokerPositions(planet, 2, 0);
+    int crossings = 0;
+    for (int frame = 0; frame < 2; ++frame) {
+        const auto mixed = queries(planet, invokers, 50, frame, 42, false, 25, 1);
+        const auto hits = queries(planet, invokers, 50, frame, 42, false, 100, 1);
+        const auto misses = queries(planet, invokers, 50, frame, 42, false, 0, 1);
+        check(mixed.size() == 200 && hits.size() == mixed.size() && misses.size() == mixed.size(),
+              "hit-rate workload retains all four query types");
+        for (std::size_t i = 0; i < mixed.size(); i += 4) {
+            const auto inward = [](const Query& q) { return dot(q.to - q.from, q.from) < 0; };
+            crossings += inward(mixed[i]);
+            for (std::size_t kind = 0; kind < 4; ++kind) {
+                check(inward(hits[i + kind]) && !inward(misses[i + kind]) &&
+                      inward(mixed[i + kind]) == inward(mixed[i]) &&
+                      length(hits[i + kind].from - misses[i + kind].from) < 1e-8,
+                      "hit-rate workload reuses the same start for matching cast types and percentages");
+            }
+        }
+    }
+    check(crossings == 25, "hit-rate workload distributes the requested proportion across frames");
+}
+
 void selfTest() {
+    verifyQueryMix();
     verifyInvokerNavigation();
     verifyLodRangePublication();
     {
@@ -1325,6 +1372,7 @@ int main(int argc, char** argv) {
                  << "lod0_half_extent_m=" << lodSideLength(opts.lod0Cells, voxelDensityShift(opts.voxelDensity)) / 2 << '\n'
                  << "planet_radius_m=" << planetRadius << '\n'
                  << "terrain=" << name(opts.terrain) << '\n';
+        if (opts.hitRate) settings << "target_hit_rate_percent=" << *opts.hitRate << '\n';
         std::cout << "LOD0 spacing " << opts.voxelDensity << " meters; range " << opts.lod0Cells
                   << " cells/edge, nominal side " << opts.lod0Cells * opts.voxelDensity << " meters\n";
         auto frames = createFile(opts.output / "frames.csv");
