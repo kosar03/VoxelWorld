@@ -43,6 +43,7 @@ struct Options {
 void help() {
     std::cout << "voxel_world [--scheme all|mesh|grid|dag|vdb] [--seed N] [--frames N]\n"
               << "  [--invokers N] [--queries N] [--bodies N] [--warmup N] [--stream-every N]\n"
+              << "  --queries 0 disables ray and sweep queries\n"
               << "  [--morton] [--global] [--obj] [--out DIRECTORY] [--capsule-stress]\n"
               << "  [--hit-rate 0..100] (target percentage of surface-crossing queries)\n"
               << "  [--self-test] [--self-test-global] (full-planet integration tests)\n"
@@ -91,7 +92,7 @@ Options options(int argc, char** argv) {
         else if (arg == "--frames") opts.frames = bounded(1, 100000);
         else if (arg == "--warmup") opts.warmup = bounded(0, 10000);
         else if (arg == "--invokers") opts.invokers = parseInvokerCount(next());
-        else if (arg == "--queries") opts.queries = bounded(1, 10000);
+        else if (arg == "--queries") opts.queries = bounded(0, 10000);
         else if (arg == "--bodies") opts.bodies = bounded(0, 100000);
         else if (arg == "--stream-every") opts.streamEvery = bounded(1, 10000);
         else if (arg == "--out") opts.output = next();
@@ -429,7 +430,7 @@ QueryResults run(const Options& opts, Method method, std::ostream& frames, std::
                 });
             summary << different;
         }
-        summary << '\n';
+        summary << ',' << m.durations.back() << '\n';
         std::cout << "  " << labels[i] << " P95 " << percentile(m.durations, 0.95) << " us, hits "
                   << m.hits << ", unresolved " << m.unresolved;
         if (meshReference) std::cout << ", mismatches " << comparison.mismatch << ", paired P95 error " << comparison.p95Distance << " m";
@@ -860,6 +861,12 @@ void verifyInvokerNavigation() {
 void verifyQueryMix() {
     const Planet planet(42);
     const auto invokers = invokerPositions(planet, 2, 0);
+    char program[] = "voxel_world", argument[] = "--queries", value[] = "0";
+    char* argv[] = {program, argument, value};
+    check(options(3, argv).queries == 0 &&
+          queries(planet, invokers, 0, 0, 42, false, std::nullopt, 1).empty() &&
+          queries(planet, invokers, 0, 0, 42, false, 90, 1).empty(),
+          "zero queries disable both default and hit-rate workloads");
     int crossings = 0;
     for (int frame = 0; frame < 2; ++frame) {
         const auto mixed = queries(planet, invokers, 50, frame, 42, false, 25, 1);
@@ -1395,7 +1402,7 @@ int main(int argc, char** argv) {
         summary << "scheme,query,layout,seed,frames,invokers,bodies,global,warmup,stream_every,queries,hits,initial,unresolved,"
                    "vs_mesh_mismatch,paired_hits,vs_mesh_toi_p95_m,p50_us,p95_us,p99_us,queries_per_second,initial_ms,update_p95_ms,step_p50_ms,"
                    "step_p95_ms,step_p99_ms,peak_collision_bytes,stream_built,stream_removed,max_terrain_contacts,body_centers_below_analytic,"
-                   "vs_first_field_different\n";
+                   "vs_first_field_different,max_us\n";
         std::optional<QueryResults> reference, fieldReference;
         std::cout << std::fixed << std::setprecision(3);
         for (Method method : opts.methods) {
